@@ -199,6 +199,19 @@ for mode in ('segments', 'total', 'both'):
 s.line_label_mode = 'nonsense'
 check('非法标签模式回退 both', s.line_label_mode == 'both', s.line_label_mode)
 
+check('分段字号默认 8', s.line_segment_font_size == 8,
+      str(s.line_segment_font_size))
+s.line_segment_font_size = 10
+check('分段字号可写读', s.line_segment_font_size == 10,
+      str(s.line_segment_font_size))
+s.line_segment_font_size = 1
+check('分段字号下界 6', s.line_segment_font_size == 6,
+      str(s.line_segment_font_size))
+s.line_segment_font_size = 99
+check('分段字号上界 14', s.line_segment_font_size == 14,
+      str(s.line_segment_font_size))
+s.line_segment_font_size = 8
+
 # ---------------------------------------------------------------- E 设置对话框
 print('=== E. 设置对话框')
 try:
@@ -209,6 +222,8 @@ try:
     check('对话框标签下拉有 3 项', combo.count() == 3, '%d 项' % combo.count())
     check('对话框默认值为 both', combo.currentData() == 'both',
           str(combo.currentData()))
+    check('对话框字号控件默认 8', dlg.spin_segment_font.value() == 8,
+          str(dlg.spin_segment_font.value()))
     idx = combo.findData('segments')
     combo.setCurrentIndex(max(0, idx))
     dlg._accept_settings()
@@ -327,6 +342,25 @@ check('中心标签不与任何节点重合',
                         center_label.map_point.y()))
 check('末点不再挂汇总标签',
       all('周长' not in t for label in tool.labels[:-1] for t in label.lines))
+
+# 闭合后分段标签：纯文本（无气泡）+ 小字号 + 落在各线段中点
+seg_labels = tool.labels[:-1]
+check('闭合后分段标签为纯文本', all(lb.plain_text for lb in seg_labels),
+      'plain=%s' % [lb.plain_text for lb in seg_labels])
+check('闭合后分段标签使用小字号',
+      all(lb.font.pointSize() == tool.settings.line_segment_font_size
+          for lb in seg_labels),
+      '字号=%s' % [lb.font.pointSize() for lb in seg_labels])
+midpoints_ok = True
+for idx, lb in enumerate(seg_labels, start=1):
+    a, b = tool.points[idx - 1], tool.points[idx]
+    mx, my = (a.x() + b.x()) / 2.0, (a.y() + b.y()) / 2.0
+    if abs(lb.map_point.x() - mx) > 1e-6 or abs(lb.map_point.y() - my) > 1e-6:
+        midpoints_ok = False
+check('闭合后分段标签落在各线段中点', midpoints_ok,
+      '%d 个分段标签' % len(seg_labels))
+check('中心标签仍是气泡样式', center_label is not None
+      and not center_label.plain_text)
 
 # 未闭合时总长仍在末点
 press(Qt.Key.Key_C)

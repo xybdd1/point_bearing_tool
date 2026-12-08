@@ -21,7 +21,7 @@ import time
 from qgis.core import QgsPointXY, QgsWkbTypes
 from qgis.gui import QgsMapToolEmitPoint, QgsRubberBand
 from qgis.PyQt.QtCore import Qt, pyqtSignal
-from qgis.PyQt.QtGui import QColor
+from qgis.PyQt.QtGui import QColor, QFont
 
 from . import geodesy
 from .label_item import MeasureLabelItem
@@ -221,8 +221,23 @@ class LineMeasureTool(QgsMapToolEmitPoint):
         """
         return geodesy.polygon_center(self.points)
 
+    def _segment_midpoint(self, index):
+        """第 index 段（i-1 → i）的中点，画布坐标
+
+        闭合后的分段距离标在线段中点，比挂在节点上更贴合线段本身，
+        也不会和节点标记挤在一起。
+        """
+        a = self.points[index - 1]
+        b = self.points[index]
+        return QgsPointXY((a.x() + b.x()) / 2.0, (a.y() + b.y()) / 2.0)
+
     def _rebuild_labels(self):
-        """按当前显示模式重建标签；闭合时周长/面积标签放在图形中心"""
+        """按当前显示模式重建标签
+
+        未闭合：分段距离 + 总长都挂在节点上（气泡样式，便于跟随取点）。
+        闭合成环：分段距离改成线段中点的小号纯文本，周长/面积气泡放在图形中心，
+                  避免多个气泡挤出画面、遮挡图斑。
+        """
         self._clear_labels()
         if len(self.points) < 2:
             return
@@ -230,6 +245,7 @@ class LineMeasureTool(QgsMapToolEmitPoint):
         measurement = self._measurement()
         mode = self.settings.line_label_mode
         last_index = len(self.points) - 1
+        closed_plain = self.closed and mode in ('segments', 'both')
 
         for i, point in enumerate(self.points):
             lines = []
@@ -239,6 +255,14 @@ class LineMeasureTool(QgsMapToolEmitPoint):
             if mode in ('total', 'both') and i == last_index and not self.closed:
                 lines.extend(self._total_label_lines(measurement))
             if not lines:
+                continue
+
+            if closed_plain:
+                # 闭合后：线段中点 + 小号纯文本
+                label = MeasureLabelItem(self.canvas)
+                label.set_plain_text(True, font=self._segment_font())
+                label.set_label(self._segment_midpoint(i), lines)
+                self.labels.append(label)
                 continue
 
             label = MeasureLabelItem(self.canvas)
@@ -253,6 +277,16 @@ class LineMeasureTool(QgsMapToolEmitPoint):
                             self._total_label_lines(measurement),
                             align_above=True)
             self.labels.append(label)
+
+    def _segment_font(self):
+        """闭合后分段标签用的小字号（比气泡标签小一号，不抢主体）"""
+        try:
+            size = max(6, int(self.settings.line_segment_font_size))
+        except (AttributeError, TypeError, ValueError):
+            size = 8
+        font = QFont('Microsoft YaHei', size)
+        font.setBold(True)
+        return font
 
     # ---------- 事件 ----------
     def canvasMoveEvent(self, event):

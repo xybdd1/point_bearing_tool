@@ -35,6 +35,7 @@ DEFAULTS = {
     'radius_label_pos': 'spoke',      # spoke 半径线中点 / border 圆周顶部
     # 显示样式：多点线段测量
     'line_label_mode': 'both',        # segments 分段 / total 汇总 / both 分段+汇总
+    'line_segment_font_size': 8,      # 闭合后分段距离的小字号（纯文本，无边框）
 }
 
 QUALITY_FACTORS = {'fast': 0.5, 'standard': 1.0, 'fine': 2.0}
@@ -278,6 +279,16 @@ class Settings(object):
     def line_label_mode(self, value):
         self.set('line_label_mode',
                  value if value in ('segments', 'total', 'both') else 'both')
+
+    @property
+    def line_segment_font_size(self):
+        """闭合后分段距离的文字字号（纯文本，范围 6-14）"""
+        size = self._typed('line_segment_font_size', int)
+        return max(6, min(14, size))
+
+    @line_segment_font_size.setter
+    def line_segment_font_size(self, value):
+        self.set('line_segment_font_size', max(6, min(14, int(value))))
 
     # ---------- 恢复默认 ----------
     def reset_to_defaults(self):

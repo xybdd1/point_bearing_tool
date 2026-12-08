@@ -305,6 +305,15 @@ class SettingsDialog(QDialog):
         group = QGroupBox('多点线段 - 标签显示')
         form = QFormLayout(group)
         form.addRow('标签模式：', self.combo_line_label)
+        self.spin_segment_font = QSpinBox()
+        self.spin_segment_font.setRange(6, 14)
+        self.spin_segment_font.setSuffix(' pt')
+        form.addRow('闭合后分段文字字号：', self.spin_segment_font)
+        hint = QLabel('闭合后，分段距离改为线段中点的小号文字（无边框），'
+                      '周长与面积气泡显示在图形中心，图面更干净。')
+        hint.setWordWrap(True)
+        hint.setStyleSheet('color: #666;')
+        form.addRow(hint)
         layout.addWidget(group)
 
         layout.addStretch(1)
@@ -332,6 +341,7 @@ class SettingsDialog(QDialog):
 
         index = self.combo_line_label.findData(s.line_label_mode)
         self.combo_line_label.setCurrentIndex(max(0, index))
+        self.spin_segment_font.setValue(s.line_segment_font_size)
 
         self._populate_dem_combo()
 
@@ -352,6 +362,7 @@ class SettingsDialog(QDialog):
 
         s.radius_label_pos = self.combo_radius_label.currentData()
         s.line_label_mode = self.combo_line_label.currentData()
+        s.line_segment_font_size = self.spin_segment_font.value()
         s.dem_layer_id = self.combo_dem.currentData() or ''
         self.accept()
 

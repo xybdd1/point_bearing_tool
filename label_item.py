@@ -29,11 +29,24 @@ class MeasureLabelItem(QgsMapCanvasItem):
         self.bg_color = QColor(0, 0, 0, 175)
         self.border_color = QColor('#ff8c00')
 
+        # 纯文本模式：不画背景框和指向尖角，只画带描边的文字
+        # （闭合折线的分段标签用它，避免图面一堆气泡显得乱）
+        self.plain_text = False
+        self.text_outline = QColor(0, 0, 0, 200)
+
         self.pad_x = 8.0
         self.pad_y = 5.0
         self.gap = 12.0          # 与锚点之间的距离
 
         self.setZValue(10000)
+
+    def set_plain_text(self, enabled, font=None):
+        """切换纯文本显示（可顺带换更小的字号）"""
+        self.plain_text = bool(enabled)
+        if font is not None:
+            self.font = font
+        self.prepareGeometryChange()
+        self.update()
 
     # ---------- 内容 ----------
     def set_label(self, map_point, lines, align_above=True):
@@ -76,12 +89,19 @@ class MeasureLabelItem(QgsMapCanvasItem):
         fm = QFontMetricsF(self.font)
         line_h = fm.height()
         width = max((fm.horizontalAdvance(t) for t in self.lines), default=0.0)
+        if self.plain_text:
+            # 纯文本：不加内边距，只留一点描边余量
+            return fm, line_h, width, line_h * max(len(self.lines), 1)
         box_w = width + self.pad_x * 2
         box_h = line_h * max(len(self.lines), 1) + self.pad_y * 2
         return fm, line_h, box_w, box_h
 
     def boundingRect(self):
         _, _, box_w, box_h = self._metrics()
+        if self.plain_text:
+            # 文本垂直居中于锚点，左右各留 4px 给描边
+            return QRectF(-box_w / 2 - 4, -box_h / 2 - 4,
+                          box_w + 8, box_h + 8)
         # 本地坐标原点 = 锚点，向外扩一圈留出边框和箭头
         return QRectF(-box_w / 2 - 4, -box_h - self.gap - 4,
                       box_w + 8, box_h + self.gap + 8)
@@ -100,6 +120,10 @@ class MeasureLabelItem(QgsMapCanvasItem):
         painter.setFont(self.font)
 
         fm, line_h, box_w, box_h = self._metrics()
+
+        if self.plain_text:
+            self._paint_plain(painter, line_h, box_w, box_h)
+            return
 
         if self.align_above:
             rect = QRectF(-box_w / 2, -box_h - self.gap, box_w, box_h)
@@ -130,6 +154,28 @@ class MeasureLabelItem(QgsMapCanvasItem):
                 QRectF(rect.left() + self.pad_x, y, box_w - self.pad_x * 2, line_h),
                 int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                 line)
+            y += line_h
+
+    def _paint_plain(self, painter, line_h, box_w, box_h):
+        """纯文本绘制：文字居中于锚点，先描边再填色，任何底图上都可读"""
+        from qgis.PyQt.QtGui import QPainterPath, QPainterPathStroker
+
+        total_h = line_h * len(self.lines)
+        y = -total_h / 2.0
+        stroker = QPainterPathStroker()
+        stroker.setWidth(3.0)
+        stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+
+        for line in self.lines:
+            path = QPainterPath()
+            # 基线 = 本行垂直中心 + 字高的约 0.36（近似视觉居中）
+            path.addText(-box_w / 2, y + line_h * 0.5 + line_h * 0.36,
+                         self.font, line)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(self.text_outline))
+            painter.drawPath(stroker.createStroke(path))
+            painter.setBrush(QBrush(self.fg_color))
+            painter.drawPath(path)
             y += line_h
 
 
