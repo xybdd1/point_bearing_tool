@@ -148,6 +148,35 @@ check('共线三点闭合面积可忽略', col_closed.area_m2 < 0.01 * area_ref,
 check('少于 3 点闭合面积为 0',
       geodesy.line_measurement([A_WGS, B_WGS], closed=True).area_m2 == 0.0)
 
+# 多边形中心（面积质心）
+sq = [QgsPointXY(0, 0), QgsPointXY(10, 0), QgsPointXY(10, 10),
+      QgsPointXY(0, 10)]
+c_sq = geodesy.polygon_center(sq)
+check('正方形中心 = 几何中心',
+      abs(c_sq.x() - 5.0) < 1e-9 and abs(c_sq.y() - 5.0) < 1e-9,
+      '(%.4f, %.4f)' % (c_sq.x(), c_sq.y()))
+tri_center = geodesy.polygon_center([QgsPointXY(0, 0), QgsPointXY(9, 0),
+                                     QgsPointXY(0, 9)])
+check('三角形中心 = 顶点均值（质心）',
+      abs(tri_center.x() - 3.0) < 1e-9 and abs(tri_center.y() - 3.0) < 1e-9,
+      '(%.4f, %.4f)' % (tri_center.x(), tri_center.y()))
+# 中心与顶点顺序无关（顺/逆时针都给同一质心）
+rev = geodesy.polygon_center(list(reversed(sq)))
+check('中心与顶点绕向无关',
+      abs(rev.x() - 5.0) < 1e-9 and abs(rev.y() - 5.0) < 1e-9,
+      '(%.4f, %.4f)' % (rev.x(), rev.y()))
+# 中心落在多边形内部（凸多边形）
+check('凸多边形中心在内部', 0 < c_sq.x() < 10 and 0 < c_sq.y() < 10)
+check('单点中心 = 该点',
+      geodesy.polygon_center([QgsPointXY(3, 4)]).x() == 3.0)
+check('两点中心 = 中点',
+      abs(geodesy.polygon_center([QgsPointXY(0, 0),
+                                  QgsPointXY(4, 6)]).x() - 2.0) < 1e-9)
+col_center = geodesy.polygon_center(collinear)
+check('共线点中心退回顶点均值',
+      abs(col_center.x() - (sum(p.x() for p in collinear) / 3.0)) < 1e-9,
+      '(%.6f, %.6f)' % (col_center.x(), col_center.y()))
+
 # ---------------------------------------------------------------- C 汇总文本
 print('=== C. 汇总文本（不含方位角）')
 for name, m in (('未闭合', line3), ('闭合', closed)):
@@ -275,8 +304,50 @@ check('闭合后周长 = 总长',
       abs(m_closed.perimeter_m - m_closed.total_m) < 1e-9,
       '%.3f m' % m_closed.total_m)
 check('闭合后面积 > 0', m_closed.area_m2 > 0, '%.1f m²' % m_closed.area_m2)
+
+# 闭合后周长/面积标签锚在图形中心（画布坐标）
+center_expect = geodesy.polygon_center(tool.points)
+center_label = tool.labels[-1] if tool.labels else None
+check('闭合后标签数 = 分段 + 中心汇总',
+      len(tool.labels) == 3, '%d 个' % len(tool.labels))
+check('闭合后汇总标签在图形中心',
+      center_label is not None
+      and abs(center_label.map_point.x() - center_expect.x()) < 1e-6
+      and abs(center_label.map_point.y() - center_expect.y()) < 1e-6,
+      '标签 (%.2f, %.2f) vs 中心 (%.2f, %.2f)'
+      % (center_label.map_point.x() if center_label else -1,
+         center_label.map_point.y() if center_label else -1,
+         center_expect.x(), center_expect.y()))
+check('中心标签不与任何节点重合',
+      center_label is not None
+      and all(abs(center_label.map_point.x() - p.x()) > 1.0
+              or abs(center_label.map_point.y() - p.y()) > 1.0
+              for p in tool.points),
+      '(%.2f, %.2f)' % (center_label.map_point.x(),
+                        center_label.map_point.y()))
+check('末点不再挂汇总标签',
+      all('周长' not in t for label in tool.labels[:-1] for t in label.lines))
+
+# 未闭合时总长仍在末点
 press(Qt.Key.Key_C)
 check('C 键取消闭合', not tool.closed, 'closed=%s' % tool.closed)
+check('取消闭合后无中心标签', len(tool.labels) == 2,
+      '%d 个' % len(tool.labels))
+last_label = tool.labels[-1]
+check('未闭合总长标在末点',
+      abs(last_label.map_point.x() - tool.points[-1].x()) < 1e-9
+      and abs(last_label.map_point.y() - tool.points[-1].y()) < 1e-9
+      and any('总长' in t for t in last_label.lines),
+      '(%.2f, %.2f) %s' % (last_label.map_point.x(),
+                           last_label.map_point.y(), last_label.lines))
+
+# 只显示分段时（不含汇总），闭合也不画中心标签
+tool.settings.line_label_mode = 'segments'
+press(Qt.Key.Key_C)
+check('分段模式下闭合无中心汇总标签',
+      not any('周长' in t for label in tool.labels for t in label.lines),
+      '%d 个标签' % len(tool.labels))
+tool.settings.line_label_mode = 'both'
 
 # 重合点击被忽略（点在第 3 个节点用过的同一像素上）
 before = len(tool.points)

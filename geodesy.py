@@ -354,6 +354,40 @@ def _make_polygon(points):
         return None
 
 
+def polygon_center(points):
+    """多边形中心（面积质心），退化时退回顶点/外接框中心
+
+    在传入点所在的坐标系内计算：给画布坐标就得到画布上的视觉中心，
+    给经纬度就得到经纬度中心。对凸多边形落在图形内部；凹多边形的
+    面积质心可能在外部，但仍是标准的几何中心。
+    """
+    pts = [QgsPointXY(p) for p in points]
+    n = len(pts)
+    if n == 0:
+        return QgsPointXY()
+    if n == 1:
+        return QgsPointXY(pts[0])
+    if n == 2:
+        return QgsPointXY((pts[0].x() + pts[1].x()) / 2.0,
+                          (pts[0].y() + pts[1].y()) / 2.0)
+
+    area2 = 0.0          # 二倍有向面积
+    cx_num = 0.0
+    cy_num = 0.0
+    for i in range(n):
+        j = (i + 1) % n
+        cross = pts[i].x() * pts[j].y() - pts[j].x() * pts[i].y()
+        area2 += cross
+        cx_num += (pts[i].x() + pts[j].x()) * cross
+        cy_num += (pts[i].y() + pts[j].y()) * cross
+
+    if abs(area2) < 1e-9:
+        # 退化（共线等）：退回顶点均值
+        return QgsPointXY(sum(p.x() for p in pts) / n,
+                          sum(p.y() for p in pts) / n)
+    return QgsPointXY(cx_num / (3.0 * area2), cy_num / (3.0 * area2))
+
+
 class LineSegment(object):
     """折线中的一段（A→B）"""
 

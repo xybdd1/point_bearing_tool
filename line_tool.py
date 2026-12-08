@@ -12,7 +12,8 @@ line_tool.py - 地图上多点线段测量（折线）
     Delete       撤销最后一个节点
 
 标签只显示距离，不显示方位角；显示模式（分段 / 汇总 / 分段+汇总）
-在「插件设置… → 显示样式」里切换。
+在「插件设置… → 显示样式」里切换。未闭合时总长标在末点，
+闭合成环后周长/面积标在图形的中心。
 """
 
 import time
@@ -201,7 +202,10 @@ class LineMeasureTool(QgsMapToolEmitPoint):
 
     # ---------- 标签 ----------
     def _total_label_lines(self, measurement):
-        """末点的汇总标签：只显示长度/面积，不显示方位角"""
+        """汇总标签：只显示长度/面积，不显示方位角
+
+        未闭合时是「总长」，放在末点；闭合时是「周长 + 面积」，放在图形中心。
+        """
         if measurement.closed:
             lines = [f'周长 {measurement.total_text}']
             if measurement.area_m2 > 0:
@@ -209,8 +213,16 @@ class LineMeasureTool(QgsMapToolEmitPoint):
             return lines
         return [f'总长 {measurement.total_text}']
 
+    def _polygon_center_canvas(self):
+        """闭合图形的中心（画布坐标）
+
+        直接在画布坐标系内算面积质心，这样在投影坐标下也是图形的视觉中心，
+        而不是「经纬度质心再转回画布」的偏差。
+        """
+        return geodesy.polygon_center(self.points)
+
     def _rebuild_labels(self):
-        """按当前显示模式重建各节点标签"""
+        """按当前显示模式重建标签；闭合时周长/面积标签放在图形中心"""
         self._clear_labels()
         if len(self.points) < 2:
             return
@@ -223,7 +235,8 @@ class LineMeasureTool(QgsMapToolEmitPoint):
             lines = []
             if mode in ('segments', 'both') and i > 0:
                 lines.append(measurement.segments[i - 1].distance_text)
-            if mode in ('total', 'both') and i == last_index:
+            # 未闭合：总长标签放在末点；闭合：总长/周长标签改放图形中心
+            if mode in ('total', 'both') and i == last_index and not self.closed:
                 lines.extend(self._total_label_lines(measurement))
             if not lines:
                 continue
@@ -231,6 +244,14 @@ class LineMeasureTool(QgsMapToolEmitPoint):
             label = MeasureLabelItem(self.canvas)
             # 上下交替，避免相邻节点的标签叠在一起
             label.set_label(point, lines, align_above=(i % 2 == 0))
+            self.labels.append(label)
+
+        # 闭合成环：周长/面积标签锚在图形中心
+        if self.closed and mode in ('total', 'both'):
+            label = MeasureLabelItem(self.canvas)
+            label.set_label(self._polygon_center_canvas(),
+                            self._total_label_lines(measurement),
+                            align_above=True)
             self.labels.append(label)
 
     # ---------- 事件 ----------
