@@ -33,6 +33,8 @@ DEFAULTS = {
     'radius_width': 3,
     'radius_alpha': 255,
     'radius_label_pos': 'spoke',      # spoke 半径线中点 / border 圆周顶部
+    # 显示样式：多点线段测量
+    'line_label_mode': 'both',        # segments 分段 / total 汇总 / both 分段+汇总
 }
 
 QUALITY_FACTORS = {'fast': 0.5, 'standard': 1.0, 'fine': 2.0}
@@ -40,6 +42,12 @@ QUALITY_LABELS = (
     ('fast', '快速（约快 2 倍，边缘略粗糙）'),
     ('standard', '标准'),
     ('fine', '精细（约慢 4 倍，边缘平滑）'),
+)
+
+LINE_LABEL_MODES = (
+    ('segments', '只显示每段距离'),
+    ('total', '只显示总长 / 周长与面积'),
+    ('both', '分段距离 + 总长'),
 )
 
 
@@ -258,6 +266,18 @@ class Settings(object):
     def radius_label_pos(self, value):
         self.set('radius_label_pos',
                  value if value in ('spoke', 'border') else 'spoke')
+
+    # ---------- 显示样式：多点线段测量 ----------
+    @property
+    def line_label_mode(self):
+        """折线标签显示模式：'segments' / 'total' / 'both'"""
+        value = self._typed('line_label_mode', str)
+        return value if value in ('segments', 'total', 'both') else 'both'
+
+    @line_label_mode.setter
+    def line_label_mode(self, value):
+        self.set('line_label_mode',
+                 value if value in ('segments', 'total', 'both') else 'both')
 
     # ---------- 恢复默认 ----------
     def reset_to_defaults(self):

@@ -2,10 +2,11 @@
 """
 plugin.py - 插件主类
 
-三个地图工具，都是点按钮进工具、右键退出：
+四个地图工具，都是点按钮进工具、右键退出：
     1. 两点测距与方位角 —— 点两下，距离/方位角标在线条终点
     2. 范围圈           —— 点圆心，拖动半径，画出等距圆
     3. 视域分析         —— 点观察点 + 拖视距，用 DEM 算可见范围
+    4. 多点线段测量     —— 依次点多个节点画折线，标每段距离/总长，可闭合算面积
 """
 
 import os
@@ -17,6 +18,7 @@ from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtWidgets import QAction
 
 from . import online_dem
+from .line_tool import LineMeasureTool
 from .map_tool import TwoPointMeasureTool
 from .radius_tool import RadiusCircleTool
 from .settings import Settings
@@ -35,11 +37,13 @@ class PointBearingPlugin(object):
         self.action = None
         self.radius_action = None
         self.viewshed_action = None
+        self.line_action = None
         self.settings_action = None
         self.clear_action = None
         self.tool = None
         self.radius_tool = None
         self.viewshed_tool = None
+        self.line_tool = None
         self.translator = None
         self._install_translator()
 
@@ -61,6 +65,9 @@ class PointBearingPlugin(object):
 
     def _viewshed_icon(self):
         return self._load_icon('icon_viewshed.svg')
+
+    def _line_icon(self):
+        return self._load_icon('icon_line.svg')
 
     def _load_icon(self, filename):
         for name in (filename, 'icon.svg', 'icon.png'):
@@ -89,6 +96,13 @@ class PointBearingPlugin(object):
         self.viewshed_action.setToolTip('点观察点后拖出视距，用 DEM 算该点能看到的范围')
         self.viewshed_action.triggered.connect(self.run_viewshed)
 
+        self.line_action = QAction(self._line_icon(), '多点线段测量',
+                                   self.iface.mainWindow())
+        self.line_action.setObjectName('pointBearingLineAction')
+        self.line_action.setToolTip('在地图上依次点取多个节点画折线，标注每段距离与总长，'
+                                    '按 C 可闭合成环计算周长与面积')
+        self.line_action.triggered.connect(self.run_line)
+
         self.settings_action = QAction(self._load_icon('icon_settings.svg'),
                                        '插件设置…', self.iface.mainWindow())
         self.settings_action.setObjectName('pointBearingSettingsAction')
@@ -104,9 +118,11 @@ class PointBearingPlugin(object):
         self.iface.addToolBarIcon(self.action)
         self.iface.addToolBarIcon(self.radius_action)
         self.iface.addToolBarIcon(self.viewshed_action)
+        self.iface.addToolBarIcon(self.line_action)
         self.iface.addPluginToMenu(PLUGIN_NAME, self.action)
         self.iface.addPluginToMenu(PLUGIN_NAME, self.radius_action)
         self.iface.addPluginToMenu(PLUGIN_NAME, self.viewshed_action)
+        self.iface.addPluginToMenu(PLUGIN_NAME, self.line_action)
         self.iface.addPluginToMenu(PLUGIN_NAME, self.settings_action)
         self.iface.addPluginToMenu(PLUGIN_NAME, self.clear_action)
 
@@ -118,7 +134,8 @@ class PointBearingPlugin(object):
 
     def unload(self):
         canvas = self.iface.mapCanvas()
-        for tool in (self.tool, self.radius_tool, self.viewshed_tool):
+        for tool in (self.tool, self.radius_tool, self.viewshed_tool,
+                     self.line_tool):
             if tool is not None:
                 try:
                     if canvas.mapTool() is tool:
@@ -128,6 +145,7 @@ class PointBearingPlugin(object):
         self.tool = None
         self.radius_tool = None
         self.viewshed_tool = None
+        self.line_tool = None
 
         try:
             canvas.mapToolSet.disconnect(self._on_map_tool_changed)
@@ -135,7 +153,7 @@ class PointBearingPlugin(object):
             pass
 
         for act in (self.action, self.radius_action, self.viewshed_action,
-                    self.settings_action, self.clear_action):
+                    self.line_action, self.settings_action, self.clear_action):
             if act is not None:
                 try:
                     self.iface.removePluginMenu(PLUGIN_NAME, act)
@@ -145,6 +163,7 @@ class PointBearingPlugin(object):
         self.action = None
         self.radius_action = None
         self.viewshed_action = None
+        self.line_action = None
         self.settings_action = None
         self.clear_action = None
 
@@ -154,7 +173,8 @@ class PointBearingPlugin(object):
         from .settings_dialog import SettingsDialog
         dialog = SettingsDialog(self.iface.mainWindow())
         if dialog.exec() == SettingsDialog.DialogCode.Accepted:
-            for tool in (self.tool, self.radius_tool, self.viewshed_tool):
+            for tool in (self.tool, self.radius_tool, self.viewshed_tool,
+                         self.line_tool):
                 if tool is not None and hasattr(tool, '_apply_styles'):
                     try:
                         tool._apply_styles()
@@ -206,6 +226,20 @@ class PointBearingPlugin(object):
         canvas.setMapTool(self.viewshed_tool)
 
         self._push_hint('左键点观察点，移动鼠标设视距，再左键计算视域', '视域分析')
+
+    def run_line(self):
+        canvas = self.iface.mapCanvas()
+
+        if self.line_tool is None:
+            self.line_tool = LineMeasureTool(canvas, self.iface)
+            self.line_tool.lineDone.connect(self._on_line_done)
+
+        # 重新激活：保留已有标注，但允许接着点新的
+        self.line_tool.reset_all()
+        canvas.setMapTool(self.line_tool)
+
+        self._push_hint('左键依次点取节点；C 切换闭合，右键或 Esc 结束',
+                        '多点线段测量')
 
     # ---------- DEM 选择 ----------
     def _current_dem(self):
@@ -300,15 +334,21 @@ class PointBearingPlugin(object):
             self.radius_tool.reset_all()
         if self.viewshed_tool is not None:
             self.viewshed_tool.reset_all()
+        if self.line_tool is not None:
+            self.line_tool.reset_all()
         self._push_hint('已清除全部标注', '两点测距')
 
     def _on_measurement_done(self, measurement):
         pass
 
+    def _on_line_done(self, measurement):
+        pass
+
     def _on_map_tool_changed(self, new_tool):
         pairs = ((self.action, self.tool),
                  (self.radius_action, self.radius_tool),
-                 (self.viewshed_action, self.viewshed_tool))
+                 (self.viewshed_action, self.viewshed_tool),
+                 (self.line_action, self.line_tool))
         for action, tool in pairs:
             if action is None:
                 continue

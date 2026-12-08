@@ -22,7 +22,7 @@ from qgis.PyQt.QtWidgets import (
 
 from . import online_dem
 from . import viewshed as vs_mod
-from .settings import DEFAULTS, QUALITY_LABELS, Settings
+from .settings import DEFAULTS, LINE_LABEL_MODES, QUALITY_LABELS, Settings
 
 
 class _ColorButton(QPushButton):
@@ -299,6 +299,14 @@ class SettingsDialog(QDialog):
         self._style_forms['范围圈 - 圆周'].addRow('半径标签位置：',
                                                   self.combo_radius_label)
 
+        self.combo_line_label = QComboBox()
+        for code, label in LINE_LABEL_MODES:
+            self.combo_line_label.addItem(label, code)
+        group = QGroupBox('多点线段 - 标签显示')
+        form = QFormLayout(group)
+        form.addRow('标签模式：', self.combo_line_label)
+        layout.addWidget(group)
+
         layout.addStretch(1)
         return page
 
@@ -322,6 +330,9 @@ class SettingsDialog(QDialog):
         index = self.combo_radius_label.findData(s.radius_label_pos)
         self.combo_radius_label.setCurrentIndex(max(0, index))
 
+        index = self.combo_line_label.findData(s.line_label_mode)
+        self.combo_line_label.setCurrentIndex(max(0, index))
+
         self._populate_dem_combo()
 
     def _accept_settings(self):
@@ -340,6 +351,7 @@ class SettingsDialog(QDialog):
             s.set(alpha_key, alpha_row.value())
 
         s.radius_label_pos = self.combo_radius_label.currentData()
+        s.line_label_mode = self.combo_line_label.currentData()
         s.dem_layer_id = self.combo_dem.currentData() or ''
         self.accept()
 

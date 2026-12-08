@@ -1,0 +1,322 @@
+# -*- coding: utf-8 -*-
+"""验收测试：多点线段测量（无头 QGIS）
+
+用法（QGIS 自带的 Python）：
+    "D:\\Program Files\\QGIS 4.2.0\\bin\\python-qgis.bat" dev_tests\\acceptance_line_tool.py
+
+可选环境变量：
+    PB_REPO                  被测插件目录（默认=本仓库根目录）
+    PB_PKG                   包名（默认=目录名）
+
+覆盖：
+   A. 计算层：分段距离与两点测距一致 / 分段求和 / 重合点 / 转折角方向
+   B. 闭合成环：周长 = 分段和 + 闭合段；面积与独立鞋带公式一致；退化情形
+   C. 汇总文本：不出现方位角（标签只显示距离）
+   D. 设置：标签模式默认值 / 合法值 / 非法值回退
+   E. 设置对话框：标签模式下拉可读写
+   F. 工具端到端（无头画布）：模拟点击加点 / 标签数量 / C 键闭合 / 重合忽略 /
+      Delete 撤销 / reset_all / 结束信号
+   G. 注册：plugin.py 已接入 LineMeasureTool
+"""
+import importlib
+import math
+import os
+import sys
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+from qgis.core import (QgsApplication, QgsCoordinateReferenceSystem,
+                       QgsCoordinateTransform, QgsPointXY, QgsProject,
+                       QgsRectangle)
+from qgis.gui import QgsMapCanvas
+from qgis.PyQt.QtCore import QEvent, QPointF, Qt
+from qgis.PyQt.QtGui import QKeyEvent, QMouseEvent
+
+REPO = (os.environ.get('PB_REPO')
+        or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PKG = os.environ.get('PB_PKG', os.path.basename(REPO))
+sys.path.insert(0, os.path.dirname(REPO))
+
+geodesy = importlib.import_module(PKG + '.geodesy')
+line_tool = importlib.import_module(PKG + '.line_tool')
+settings_mod = importlib.import_module(PKG + '.settings')
+
+LON, LAT = 114.157112, 37.971395
+A_WGS = QgsPointXY(LON, LAT)
+B_WGS = QgsPointXY(LON + 0.0030, LAT + 0.0025)
+
+results = []
+
+
+def check(name, ok, detail=''):
+    results.append((name, ok, detail))
+    print('%s %s %s' % ('PASS' if ok else 'FAIL', name, detail))
+
+
+def shoelace_area_m2(points):
+    """独立参照：局部等距投影下的鞋带公式面积（平方米）"""
+    lat0 = math.radians(sum(p.y() for p in points) / len(points))
+    m_per_deg_lat = 111320.0
+    m_per_deg_lon = 111320.0 * math.cos(lat0)
+    x0, y0 = points[0].x(), points[0].y()
+    xs = [(p.x() - x0) * m_per_deg_lon for p in points]
+    ys = [(p.y() - y0) * m_per_deg_lat for p in points]
+    acc = 0.0
+    for i in range(len(points)):
+        j = (i + 1) % len(points)
+        acc += xs[i] * ys[j] - xs[j] * ys[i]
+    return abs(acc) / 2.0
+
+
+app = QgsApplication([], True)
+app.initQgis()
+
+# ---------------------------------------------------------------- A 计算层
+print('=== A. 计算层：分段距离 / 转折角')
+two = geodesy.Measurement(A_WGS, B_WGS)
+line2 = geodesy.line_measurement([A_WGS, B_WGS])
+check('两点折线分段数 = 1', len(line2.segments) == 1, '%d 段' % len(line2.segments))
+check('分段距离 == 两点测距',
+      abs(line2.segments[0].distance_m - two.distance_m) < 1e-9,
+      '%.6f vs %.6f m' % (line2.segments[0].distance_m, two.distance_m))
+check('分段方位角 == 两点测距',
+      abs(line2.segments[0].bearing_deg - two.bearing_deg) < 1e-9,
+      '%.6f vs %.6f°' % (line2.segments[0].bearing_deg, two.bearing_deg))
+check('两点折线总长 == 分段和',
+      abs(line2.total_m - line2.segments[0].distance_m) < 1e-9,
+      '%.6f m' % line2.total_m)
+
+pts3 = [QgsPointXY(LON, LAT), QgsPointXY(LON + 0.003, LAT),
+        QgsPointXY(LON + 0.003, LAT + 0.003)]
+line3 = geodesy.line_measurement(pts3)
+check('三点折线分段数 = 2', len(line3.segments) == 2, '%d 段' % len(line3.segments))
+seg_sum = sum(s.distance_m for s in line3.segments)
+check('总长 == 各段之和', abs(line3.total_m - seg_sum) < 1e-9,
+      '%.6f m' % line3.total_m)
+
+# 重合点：距离 0、方位角 None，且不污染总长
+dup = geodesy.line_measurement([A_WGS, QgsPointXY(LON, LAT), B_WGS])
+check('重合段标记为退化', dup.segments[0].is_degenerate
+      and dup.segments[0].bearing_deg is None)
+check('重合段不产生转折角', len(dup.turns) == 0,
+      '%d 个转折角' % len(dup.turns))
+check('重合段不影响总长', abs(dup.total_m - two.distance_m) < 1e-9,
+      '%.6f m' % dup.total_m)
+
+# 转折角方向：正东接正北 = 左转 90°；正东接正南 = 右转 90°
+left = geodesy.line_measurement([QgsPointXY(0, 0), QgsPointXY(0.01, 0),
+                                 QgsPointXY(0.01, 0.01)])
+right = geodesy.line_measurement([QgsPointXY(0, 0), QgsPointXY(0.01, 0),
+                                  QgsPointXY(0.01, -0.01)])
+check('左转 90°', len(left.turns) == 1 and abs(left.turns[0].turn_deg - 90.0) < 1e-6
+      and left.turns[0].direction == '左转',
+      '%.3f° %s' % (left.turns[0].turn_deg, left.turns[0].direction))
+check('右转 90°', len(right.turns) == 1 and abs(right.turns[0].turn_deg - 90.0) < 1e-6
+      and right.turns[0].direction == '右转',
+      '%.3f° %s' % (right.turns[0].turn_deg, right.turns[0].direction))
+straight = geodesy.line_measurement([QgsPointXY(0, 0), QgsPointXY(0.01, 0),
+                                     QgsPointXY(0.02, 0)])
+check('直行 0°', len(straight.turns) == 1 and straight.turns[0].direction == '直行',
+      '%.3f° %s' % (straight.turns[0].turn_deg, straight.turns[0].direction))
+
+# ---------------------------------------------------------------- B 闭合成环
+print('=== B. 闭合成环：周长与面积')
+closed = geodesy.line_measurement(pts3, closed=True)
+closing = geodesy.distance_meters(pts3[-1], pts3[0])
+check('闭合段 = 末点到首点', abs(closed.closing_m - closing) < 1e-9,
+      '%.6f m' % closed.closing_m)
+check('周长 = 分段和 + 闭合段',
+      abs(closed.perimeter_m - (seg_sum + closing)) < 1e-9,
+      '%.6f m' % closed.perimeter_m)
+check('未闭合周长为 0', geodesy.line_measurement(pts3).perimeter_m == 0.0)
+check('未闭合面积为 0', geodesy.line_measurement(pts3).area_m2 == 0.0)
+
+area_ref = shoelace_area_m2(pts3)
+check('闭合面积 > 0', closed.area_m2 > 0, '%.1f m²' % closed.area_m2)
+check('闭合面积与鞋带公式一致(<1%)',
+      abs(closed.area_m2 - area_ref) / max(area_ref, 1.0) < 0.01,
+      '%.1f vs %.1f m²' % (closed.area_m2, area_ref))
+
+collinear = [QgsPointXY(LON, LAT), QgsPointXY(LON + 0.004, LAT),
+             QgsPointXY(LON + 0.008, LAT)]
+col_closed = geodesy.line_measurement(collinear, closed=True)
+# 共线三点闭合后面积应接近 0（仅剩椭球闭合路径的极小曲率残差）
+check('共线三点闭合面积可忽略', col_closed.area_m2 < 0.01 * area_ref,
+      '%.3f m²（参照 %.1f）' % (col_closed.area_m2, area_ref))
+check('少于 3 点闭合面积为 0',
+      geodesy.line_measurement([A_WGS, B_WGS], closed=True).area_m2 == 0.0)
+
+# ---------------------------------------------------------------- C 汇总文本
+print('=== C. 汇总文本（不含方位角）')
+for name, m in (('未闭合', line3), ('闭合', closed)):
+    lines = m.summary_lines()
+    joined = ' '.join(lines)
+    check('%s 汇总不含方位角' % name, '方位角' not in joined, joined[:60])
+    check('%s 汇总含长度信息' % name,
+          ('总长' in joined) or ('周长' in joined), joined[:60])
+check('闭合汇总含周长与面积',
+      any('周长' in t for t in closed.summary_lines())
+      and any('面积' in t for t in closed.summary_lines()))
+
+# ---------------------------------------------------------------- D 设置
+print('=== D. 设置：标签模式')
+s = settings_mod.Settings()
+check('标签模式默认 both', s.line_label_mode == 'both', s.line_label_mode)
+for mode in ('segments', 'total', 'both'):
+    s.line_label_mode = mode
+    check('标签模式可写读 %s' % mode, s.line_label_mode == mode, s.line_label_mode)
+s.line_label_mode = 'nonsense'
+check('非法标签模式回退 both', s.line_label_mode == 'both', s.line_label_mode)
+
+# ---------------------------------------------------------------- E 设置对话框
+print('=== E. 设置对话框')
+try:
+    from qgis.PyQt.QtWidgets import QApplication
+    dialog_mod = importlib.import_module(PKG + '.settings_dialog')
+    dlg = dialog_mod.SettingsDialog(None)
+    combo = dlg.combo_line_label
+    check('对话框标签下拉有 3 项', combo.count() == 3, '%d 项' % combo.count())
+    check('对话框默认值为 both', combo.currentData() == 'both',
+          str(combo.currentData()))
+    idx = combo.findData('segments')
+    combo.setCurrentIndex(max(0, idx))
+    dlg._accept_settings()
+    check('对话框保存标签模式', s.line_label_mode == 'segments', s.line_label_mode)
+    s.line_label_mode = 'both'          # 不改动用户实际设置
+    check('对话框恢复默认值', s.line_label_mode == 'both', s.line_label_mode)
+    dlg.close()
+except Exception as e:
+    check('设置对话框可构建', False, repr(e))
+
+# ---------------------------------------------------------------- F 工具端到端
+print('=== F. 工具端到端（无头画布）')
+canvas = QgsMapCanvas()
+canvas.resize(800, 600)
+canvas.setDestinationCrs(QgsCoordinateReferenceSystem('EPSG:3857'))
+tr = QgsCoordinateTransform(QgsCoordinateReferenceSystem('EPSG:4326'),
+                            QgsCoordinateReferenceSystem('EPSG:3857'),
+                            QgsProject.instance())
+center = tr.transform(QgsPointXY(LON, LAT))
+canvas.setExtent(QgsRectangle(center.x() - 5000, center.y() - 5000,
+                              center.x() + 5000, center.y() + 5000))
+
+tool = line_tool.LineMeasureTool(canvas, None)
+check('工具初始状态干净', tool.points == [] and not tool.closed
+      and tool.labels == [])
+
+
+def click(x, y, button=Qt.MouseButton.LeftButton):
+    event = QMouseEvent(QEvent.Type.MouseButtonRelease, QPointF(x, y),
+                        QPointF(x, y), button, button,
+                        Qt.KeyboardModifier.NoModifier)
+    tool.canvasReleaseEvent(event)
+
+
+def press(key):
+    event = QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier)
+    tool.keyPressEvent(event)
+
+
+click(150, 450)
+check('点击第 1 点', len(tool.points) == 1, '%d 点' % len(tool.points))
+click(400, 450)
+click(400, 200)
+check('点击到 3 个节点', len(tool.points) == 3, '%d 点' % len(tool.points))
+
+wgs_pts = tool._wgs_points()
+check('画布坐标正确转换到 WGS84',
+      all(abs(p.x() - LON) < 0.05 and abs(p.y() - LAT) < 0.05 for p in wgs_pts),
+      'lon %.4f~%.4f lat %.4f~%.4f'
+      % (min(p.x() for p in wgs_pts), max(p.x() for p in wgs_pts),
+         min(p.y() for p in wgs_pts), max(p.y() for p in wgs_pts)))
+measure = tool._measurement()
+check('折线总长为合理正值', 0 < measure.total_m < 20000,
+      '%.3f m' % measure.total_m)
+check('工具总长 == 计算层总长',
+      abs(measure.total_m - geodesy.line_measurement(wgs_pts).total_m) < 1e-9,
+      '%.6f m' % measure.total_m)
+
+# 标签数量随显示模式变化
+def label_count():
+    return len(tool.labels)
+
+
+tool.settings.line_label_mode = 'segments'
+tool._rebuild_labels()
+check('分段模式标签数 = 2（3 点）', label_count() == 2, '%d 个' % label_count())
+tool.settings.line_label_mode = 'total'
+tool._rebuild_labels()
+check('汇总模式标签数 = 1（末点）', label_count() == 1, '%d 个' % label_count())
+tool.settings.line_label_mode = 'both'
+tool._rebuild_labels()
+check('分段+汇总标签数 = 2', label_count() == 2, '%d 个' % label_count())
+last_lines = tool.labels[-1].lines
+check('末点标签含总长', any('总长' in t for t in last_lines), str(last_lines))
+check('标签文字不含方位角',
+      not any('方位角' in t for t in last_lines), str(last_lines))
+
+# C 键：3 点前拒绝，3 点后可闭合
+tool.points = [QgsPointXY(0, 0)]
+press(Qt.Key.Key_C)
+check('不足 3 点拒绝闭合', not tool.closed, 'closed=%s' % tool.closed)
+tool.reset_all()
+click(150, 450)
+click(400, 450)
+click(400, 200)
+press(Qt.Key.Key_C)
+check('C 键开启闭合', tool.closed, 'closed=%s' % tool.closed)
+m_closed = tool._measurement()
+check('闭合后末点标签含周长',
+      any('周长' in t for t in tool.labels[-1].lines),
+      str(tool.labels[-1].lines))
+check('闭合后周长 = 总长',
+      abs(m_closed.perimeter_m - m_closed.total_m) < 1e-9,
+      '%.3f m' % m_closed.total_m)
+check('闭合后面积 > 0', m_closed.area_m2 > 0, '%.1f m²' % m_closed.area_m2)
+press(Qt.Key.Key_C)
+check('C 键取消闭合', not tool.closed, 'closed=%s' % tool.closed)
+
+# 重合点击被忽略（点在第 3 个节点用过的同一像素上）
+before = len(tool.points)
+click(400, 200)
+check('重合点击被忽略', len(tool.points) == before,
+      '%d -> %d' % (before, len(tool.points)))
+
+# Delete 撤销
+press(Qt.Key.Key_Delete)
+check('Delete 撤销最后一个节点', len(tool.points) == before - 1,
+      '%d 点' % len(tool.points))
+
+# 结束信号
+got = []
+tool.lineDone.connect(lambda m: got.append(m))
+try:
+    tool._finish()
+    check('结束发出 lineDone', len(got) == 1 and got[0].point_count == len(tool.points),
+          '%d 次' % len(got))
+except Exception as e:
+    check('结束发出 lineDone', False, repr(e))
+
+# reset_all
+tool.reset_all()
+check('reset_all 清空折线与标签',
+      tool.points == [] and tool.labels == [] and not tool.closed)
+
+# ---------------------------------------------------------------- G 注册
+print('=== G. 插件注册')
+try:
+    plugin_mod = importlib.import_module(PKG + '.plugin')
+    check('plugin.py 已接入 LineMeasureTool',
+          plugin_mod.LineMeasureTool is line_tool.LineMeasureTool)
+except Exception as e:
+    check('plugin.py 已接入 LineMeasureTool', False, repr(e))
+
+print()
+failed = [r for r in results if not r[1]]
+print('=== 汇总: %d/%d PASS' % (len(results) - len(failed), len(results)))
+for name, ok, detail in results:
+    if not ok:
+        print('  FAILED:', name, detail)
+
+app.exitQgis()
+sys.exit(1 if failed else 0)

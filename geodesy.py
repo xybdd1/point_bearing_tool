@@ -9,6 +9,9 @@ geodesy.py - 距离与方位角计算
    而且向西会给出负值（例如正西 = -1.5708），必须归一化到 [0, 360)。
 3. 方位角是"起点的大圆初始方位角"：从 A 出发沿大圆走向 B 时的初始航向，
    以真北为 0°、顺时针增加。这与导航/通信里说的方位角含义一致。
+
+本文件同时提供多点折线测量（LineMeasurement）：分段距离/方位角、
+中间节点的转折角、闭合时的周长与椭球面积。
 """
 
 import math
@@ -303,3 +306,181 @@ class Measurement(object):
             f'经度差：{self.delta_lon:+.6f}°\n'
             f'纬度差：{self.delta_lat:+.6f}°'
         )
+
+
+# ---------------------------------------------------------------------------
+# 多点线段测量（折线）
+# ---------------------------------------------------------------------------
+def format_area(m2):
+    """按数量级自动选择可读面积单位"""
+    if m2 < 1_000_000:
+        return f'{m2:.1f} 平方米'
+    if m2 < 1_000_000_000_000:
+        return f'{m2 / 1_000_000.0:.3f} 平方公里'
+    return f'{m2 / 1_000_000_000_000.0:.3f} 万平方公里'
+
+
+def polygon_area_m2(points, crs_authid=WGS84, ellipsoid='WGS84'):
+    """多边形的椭球面积（平方米）
+
+    QGIS 4 的 QgsDistanceArea.measurePolygon 直接接受点序列；QGIS 3.x 的
+    签名要求多边形对象。这里两种签名都兼容，都取不到就返回 0。
+    """
+    points = [QgsPointXY(p) for p in points]
+    if len(points) < 3:
+        return 0.0
+    area = make_distance_area(crs_authid, ellipsoid)
+    try:
+        return float(area.measurePolygon(points))
+    except TypeError:
+        pass
+    polygon = _make_polygon(points)
+    if polygon is None:
+        return 0.0
+    try:
+        return float(area.measurePolygon(polygon))
+    except Exception:
+        return 0.0
+
+
+def _make_polygon(points):
+    """构造多边形对象（仅 QGIS 3.x 的 measurePolygon 需要）"""
+    try:
+        from qgis.core import QgsLineString, QgsPolygonXY
+        polygon = QgsPolygonXY()
+        polygon.setExteriorRing(QgsLineString(list(points) + [points[0]]))
+        return polygon
+    except (ImportError, AttributeError, TypeError):
+        return None
+
+
+class LineSegment(object):
+    """折线中的一段（A→B）"""
+
+    def __init__(self, point_a, point_b, crs_authid=WGS84, ellipsoid='WGS84'):
+        self.point_a = QgsPointXY(point_a)
+        self.point_b = QgsPointXY(point_b)
+        self.distance_m = distance_meters(self.point_a, self.point_b,
+                                          crs_authid, ellipsoid)
+
+        # 重合点没有方位角意义，与两点测距保持一致：标记为 None
+        self.is_degenerate = self.distance_m == 0.0
+        self.bearing_deg = None if self.is_degenerate \
+            else initial_bearing(self.point_a, self.point_b)
+
+    @property
+    def distance_text(self):
+        return format_distance(self.distance_m)
+
+
+class LineTurn(object):
+    """折线中间节点处的转折角
+
+    入射方向 = 前一段的方位角，出射方向 = 后一段的方位角；
+    两者夹角归一化到 (-180, 180]，正数为右转、负数为左转。
+    """
+
+    def __init__(self, index, from_bearing_deg, to_bearing_deg):
+        self.index = index
+        delta = float(to_bearing_deg) - float(from_bearing_deg)
+        while delta > 180.0:
+            delta -= 360.0
+        while delta <= -180.0:
+            delta += 360.0
+        self.delta_deg = delta
+        self.turn_deg = abs(delta)
+        if abs(delta) < 1e-9:
+            self.direction = '直行'
+        elif delta > 0:
+            self.direction = '右转'
+        else:
+            self.direction = '左转'
+
+
+class LineMeasurement(object):
+    """多点折线测量的完整结果
+
+    闭合（closed=True）时额外给出闭合段长度、周长与椭球面积；
+    面积只在至少 3 个不共线点时有意义，否则为 0。
+    """
+
+    def __init__(self, points, closed=False, crs_authid=WGS84,
+                 ellipsoid='WGS84'):
+        self.points = [QgsPointXY(p) for p in points]
+        self.closed = bool(closed)
+        self.crs_authid = crs_authid
+        self.ellipsoid = ellipsoid
+
+        self.segments = []
+        for i in range(len(self.points) - 1):
+            self.segments.append(
+                LineSegment(self.points[i], self.points[i + 1],
+                            crs_authid, ellipsoid))
+
+        # 转折角：每个中间节点（前后都有线段）
+        self.turns = []
+        for i in range(1, len(self.points) - 1):
+            prev_seg = self.segments[i - 1]
+            next_seg = self.segments[i]
+            if prev_seg.bearing_deg is None or next_seg.bearing_deg is None:
+                continue
+            self.turns.append(LineTurn(i, prev_seg.bearing_deg,
+                                       next_seg.bearing_deg))
+
+        self.open_total_m = sum(seg.distance_m for seg in self.segments)
+
+        self.closing_m = 0.0
+        if self.closed and len(self.points) >= 2:
+            self.closing_m = distance_meters(self.points[-1], self.points[0],
+                                             crs_authid, ellipsoid)
+
+    # ---------- 汇总量 ----------
+    @property
+    def point_count(self):
+        return len(self.points)
+
+    @property
+    def total_m(self):
+        """折线总长；闭合时等于周长（含闭合段）"""
+        return self.open_total_m + self.closing_m
+
+    @property
+    def perimeter_m(self):
+        return self.total_m if self.closed else 0.0
+
+    @property
+    def area_m2(self):
+        """闭合成环时的椭球面积；未闭合或少于 3 点时为 0"""
+        if not self.closed or len(self.points) < 3:
+            return 0.0
+        return polygon_area_m2(self.points, self.crs_authid, self.ellipsoid)
+
+    @property
+    def total_text(self):
+        return format_distance(self.total_m)
+
+    @property
+    def area_text(self):
+        return format_area(self.area_m2)
+
+    def summary_lines(self):
+        """多行文本汇总，用于结束提示（不显示方位角）"""
+        if self.closed:
+            lines = [f'{self.point_count} 点 / {len(self.segments)} 段',
+                     f'周长 {self.total_text}']
+            if self.area_m2 > 0:
+                lines.append(f'面积 {self.area_text}')
+        else:
+            lines = [f'{self.point_count} 点 / {len(self.segments)} 段',
+                     f'总长 {self.total_text}']
+        if self.turns:
+            lines.append('转折角 ' + '、'.join(
+                f'{t.turn_deg:.1f}°{t.direction}' for t in self.turns))
+        return lines
+
+
+def line_measurement(points, closed=False, crs_authid=WGS84,
+                     ellipsoid='WGS84'):
+    """多点折线测量入口：给一串点，返回 LineMeasurement"""
+    return LineMeasurement(points, closed=closed, crs_authid=crs_authid,
+                           ellipsoid=ellipsoid)
