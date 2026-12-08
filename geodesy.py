@@ -463,15 +463,31 @@ class LineMeasurement(object):
 
         self.open_total_m = sum(seg.distance_m for seg in self.segments)
 
-        self.closing_m = 0.0
+        # 闭合段（末点 → 首点）也是一条真实的边，单独保留，
+        # 这样图面上每条边都能标注长度
+        self.closing_segment = None
         if self.closed and len(self.points) >= 2:
-            self.closing_m = distance_meters(self.points[-1], self.points[0],
-                                             crs_authid, ellipsoid)
+            self.closing_segment = LineSegment(
+                self.points[-1], self.points[0], crs_authid, ellipsoid)
+        self.closing_m = (self.closing_segment.distance_m
+                          if self.closing_segment is not None else 0.0)
 
     # ---------- 汇总量 ----------
     @property
     def point_count(self):
         return len(self.points)
+
+    @property
+    def segment_count(self):
+        """边数：闭合时包含闭合段"""
+        return len(self.segments) + (1 if self.closing_segment else 0)
+
+    def all_segments(self):
+        """所有边：开放段 + 闭合段（若已闭合）"""
+        segs = list(self.segments)
+        if self.closing_segment is not None:
+            segs.append(self.closing_segment)
+        return segs
 
     @property
     def total_m(self):

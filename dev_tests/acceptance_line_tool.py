@@ -127,6 +127,25 @@ closed = geodesy.line_measurement(pts3, closed=True)
 closing = geodesy.distance_meters(pts3[-1], pts3[0])
 check('闭合段 = 末点到首点', abs(closed.closing_m - closing) < 1e-9,
       '%.6f m' % closed.closing_m)
+check('闭合段作为独立边存在',
+      closed.closing_segment is not None
+      and abs(closed.closing_segment.distance_m - closing) < 1e-9,
+      '%.6f m' % (closed.closing_segment.distance_m
+                  if closed.closing_segment else -1))
+check('闭合边数 = 开放段 + 1',
+      closed.segment_count == 3 and len(closed.all_segments()) == 3,
+      'segment_count=%d all=%d' % (closed.segment_count,
+                                    len(closed.all_segments())))
+check('未闭合无闭合段',
+      geodesy.line_measurement(pts3).closing_segment is None
+      and geodesy.line_measurement(pts3).segment_count == 2)
+check('闭合段两端点正确',
+      closed.closing_segment.point_a == pts3[-1]
+      and closed.closing_segment.point_b == pts3[0])
+check('所有边距离之和 = 周长',
+      abs(sum(s.distance_m for s in closed.all_segments())
+          - closed.perimeter_m) < 1e-9,
+      '%.6f m' % closed.perimeter_m)
 check('周长 = 分段和 + 闭合段',
       abs(closed.perimeter_m - (seg_sum + closing)) < 1e-9,
       '%.6f m' % closed.perimeter_m)
@@ -339,8 +358,8 @@ check('闭合后面积 > 0', m_closed.area_m2 > 0, '%.1f m²' % m_closed.area_m2
 # 闭合后周长/面积标签锚在图形中心（画布坐标）
 center_expect = geodesy.polygon_center(tool.points)
 center_label = tool.labels[-1] if tool.labels else None
-check('闭合后标签数 = 分段 + 中心汇总',
-      len(tool.labels) == 3, '%d 个' % len(tool.labels))
+check('闭合后标签数 = 每条边 + 中心汇总',
+      len(tool.labels) == 4, '%d 个' % len(tool.labels))
 check('闭合后汇总标签在图形中心',
       center_label is not None
       and abs(center_label.map_point.x() - center_expect.x()) < 1e-6
@@ -359,7 +378,7 @@ check('中心标签不与任何节点重合',
 check('末点不再挂汇总标签',
       all('周长' not in t for label in tool.labels[:-1] for t in label.lines))
 
-# 闭合后分段标签：纯文本（无气泡）+ 小字号 + 落在各线段中点
+# 闭合后分段标签：纯文本（无气泡）+ 小字号 + 落在各边中点（含闭合段）
 seg_labels = tool.labels[:-1]
 check('闭合后分段标签为纯文本', all(lb.plain_text for lb in seg_labels),
       'plain=%s' % [lb.plain_text for lb in seg_labels])
@@ -367,14 +386,33 @@ check('闭合后分段标签使用小字号',
       all(lb.font.pointSize() == tool.settings.line_segment_font_size
           for lb in seg_labels),
       '字号=%s' % [lb.font.pointSize() for lb in seg_labels])
-midpoints_ok = True
-for idx, lb in enumerate(seg_labels, start=1):
+
+# 3 个点闭合 → 3 条边（2 条开放段 + 1 条闭合段），每条边都要有长度
+check('闭合后边数含闭合段 = 3', len(seg_labels) == 3,
+      '%d 条边标签' % len(seg_labels))
+m_closed_check = tool._measurement()
+edge_texts = [lb.lines[0] for lb in seg_labels]
+check('闭合段长度已标注',
+      m_closed_check.closing_segment.distance_text in edge_texts,
+      '闭合段 %s；标签 %s' % (m_closed_check.closing_segment.distance_text,
+                             edge_texts))
+check('闭合段标签数量 = measurement 边数',
+      len(seg_labels) == m_closed_check.segment_count == 3,
+      '%d vs %d' % (len(seg_labels), m_closed_check.segment_count))
+
+# 每条边标签都应落在对应边的中点
+expected_mids = []
+for idx in range(1, len(tool.points)):
     a, b = tool.points[idx - 1], tool.points[idx]
-    mx, my = (a.x() + b.x()) / 2.0, (a.y() + b.y()) / 2.0
+    expected_mids.append(((a.x() + b.x()) / 2.0, (a.y() + b.y()) / 2.0))
+a, b = tool.points[-1], tool.points[0]
+expected_mids.append(((a.x() + b.x()) / 2.0, (a.y() + b.y()) / 2.0))  # 闭合段
+midpoints_ok = True
+for lb, (mx, my) in zip(seg_labels, expected_mids):
     if abs(lb.map_point.x() - mx) > 1e-6 or abs(lb.map_point.y() - my) > 1e-6:
         midpoints_ok = False
-check('闭合后分段标签落在各线段中点', midpoints_ok,
-      '%d 个分段标签' % len(seg_labels))
+check('闭合后每条边标签落在该边中点（含闭合段）', midpoints_ok,
+      '%d 条边' % len(seg_labels))
 check('中心标签仍是气泡样式', center_label is not None
       and not center_label.plain_text)
 

@@ -231,13 +231,35 @@ class LineMeasureTool(QgsMapToolEmitPoint):
         b = self.points[index]
         return QgsPointXY((a.x() + b.x()) / 2.0, (a.y() + b.y()) / 2.0)
 
+    def _closing_midpoint(self):
+        """闭合段（末点 → 首点）的中点，画布坐标"""
+        a = self.points[-1]
+        b = self.points[0]
+        return QgsPointXY((a.x() + b.x()) / 2.0, (a.y() + b.y()) / 2.0)
+
+    def _edge_labels(self, measurement):
+        """所有边（闭合时含闭合段）的 (中点画布坐标, 距离文字)
+
+        闭合段容易漏标：它是末点连回首点的最后一条边，不属于 points 之间
+        的相邻段，因此单独补上，保证闭合图形每条边都有长度。
+        """
+        items = []
+        for i in range(len(self.points) - 1):
+            items.append((self._segment_midpoint(i + 1),
+                          measurement.segments[i].distance_text))
+        if self.closed and measurement.closing_segment is not None:
+            items.append((self._closing_midpoint(),
+                          measurement.closing_segment.distance_text))
+        return items
+
     def _rebuild_labels(self):
         """按当前显示模式重建标签
 
         未闭合：分段距离 + 总长都挂在节点上（气泡样式，便于跟随取点）。
-        闭合成环：分段距离改成线段中点的小号纯文本，周长/面积气泡放在图形中心，
-                  避免多个气泡挤出画面、遮挡图斑。
-                  若开启了「闭合后隐藏分段距离」，则只保留中心汇总。
+        闭合成环：每条边（含末点→首点的闭合段）的距离标在线段中点的小号
+                  纯文本上，周长/面积气泡放在图形中心，避免多个气泡挤出
+                  画面、遮挡图斑。若开启了「闭合后隐藏分段距离」，
+                  则只保留中心汇总。
         """
         self._clear_labels()
         if len(self.points) < 2:
@@ -251,35 +273,34 @@ class LineMeasureTool(QgsMapToolEmitPoint):
         hide_segments = (self.closed
                          and self.settings.line_hide_segments_when_closed)
         show_segments = mode in ('segments', 'both') and not hide_segments
-        closed_plain = self.closed and show_segments
 
         # 中心汇总：闭合时按模式显示；若分段被隐藏，则强制显示，
         # 否则「只显示每段距离 + 隐藏分段」会让图面一片空白
         show_center_total = self.closed and (mode in ('total', 'both')
                                              or hide_segments)
 
-        for i, point in enumerate(self.points):
-            lines = []
-            if show_segments and i > 0:
-                lines.append(measurement.segments[i - 1].distance_text)
-            # 未闭合：总长标签放在末点；闭合：总长/周长标签改放图形中心
-            if mode in ('total', 'both') and i == last_index and not self.closed:
-                lines.extend(self._total_label_lines(measurement))
-            if not lines:
-                continue
-
-            if closed_plain:
-                # 闭合后：线段中点 + 小号纯文本
+        if self.closed:
+            # 闭合：每条边（含闭合段）的距离标在线段中点，小字纯文本
+            if show_segments:
+                for midpoint, text in self._edge_labels(measurement):
+                    label = MeasureLabelItem(self.canvas)
+                    label.set_plain_text(True, font=self._segment_font())
+                    label.set_label(midpoint, [text])
+                    self.labels.append(label)
+        else:
+            # 未闭合：分段挂节点，末点附总长
+            for i, point in enumerate(self.points):
+                lines = []
+                if show_segments and i > 0:
+                    lines.append(measurement.segments[i - 1].distance_text)
+                if mode in ('total', 'both') and i == last_index:
+                    lines.extend(self._total_label_lines(measurement))
+                if not lines:
+                    continue
                 label = MeasureLabelItem(self.canvas)
-                label.set_plain_text(True, font=self._segment_font())
-                label.set_label(self._segment_midpoint(i), lines)
+                # 上下交替，避免相邻节点的标签叠在一起
+                label.set_label(point, lines, align_above=(i % 2 == 0))
                 self.labels.append(label)
-                continue
-
-            label = MeasureLabelItem(self.canvas)
-            # 上下交替，避免相邻节点的标签叠在一起
-            label.set_label(point, lines, align_above=(i % 2 == 0))
-            self.labels.append(label)
 
         # 闭合成环：周长/面积标签锚在图形中心
         if show_center_total:
