@@ -36,6 +36,7 @@ DEFAULTS = {
     # 显示样式：多点线段测量
     'line_label_mode': 'both',        # segments 分段 / total 汇总 / both 分段+汇总
     'line_segment_font_size': 8,      # 闭合后分段距离的小字号（纯文本，无边框）
+    'line_hide_segments_when_closed': False,   # 闭合后隐藏分段距离，只留中心周长面积
 }
 
 QUALITY_FACTORS = {'fast': 0.5, 'standard': 1.0, 'fine': 2.0}
@@ -289,6 +290,15 @@ class Settings(object):
     @line_segment_font_size.setter
     def line_segment_font_size(self, value):
         self.set('line_segment_font_size', max(6, min(14, int(value))))
+
+    @property
+    def line_hide_segments_when_closed(self):
+        """闭合后是否隐藏分段距离（只保留中心的周长/面积）"""
+        return self._typed('line_hide_segments_when_closed', bool)
+
+    @line_hide_segments_when_closed.setter
+    def line_hide_segments_when_closed(self, value):
+        self.set('line_hide_segments_when_closed', bool(value))
 
     # ---------- 恢复默认 ----------
     def reset_to_defaults(self):

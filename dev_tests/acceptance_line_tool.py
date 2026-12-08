@@ -212,6 +212,13 @@ check('分段字号上界 14', s.line_segment_font_size == 14,
       str(s.line_segment_font_size))
 s.line_segment_font_size = 8
 
+check('隐藏分段默认关闭', s.line_hide_segments_when_closed is False,
+      str(s.line_hide_segments_when_closed))
+s.line_hide_segments_when_closed = True
+check('隐藏分段可写读', s.line_hide_segments_when_closed is True,
+      str(s.line_hide_segments_when_closed))
+s.line_hide_segments_when_closed = False
+
 # ---------------------------------------------------------------- E 设置对话框
 print('=== E. 设置对话框')
 try:
@@ -224,10 +231,19 @@ try:
           str(combo.currentData()))
     check('对话框字号控件默认 8', dlg.spin_segment_font.value() == 8,
           str(dlg.spin_segment_font.value()))
+    check('对话框隐藏分段复选框默认未勾选',
+          dlg.check_hide_segments.isChecked() is False)
+    dlg.check_hide_segments.setChecked(True)
+    dlg._accept_settings()
+    check('对话框保存隐藏分段选项',
+          s.line_hide_segments_when_closed is True)
+    dlg.check_hide_segments.setChecked(False)    # 复位控件，避免下次保存又写 True
     idx = combo.findData('segments')
     combo.setCurrentIndex(max(0, idx))
     dlg._accept_settings()
     check('对话框保存标签模式', s.line_label_mode == 'segments', s.line_label_mode)
+    check('对话框复位后隐藏分段为关闭',
+          s.line_hide_segments_when_closed is False)
     s.line_label_mode = 'both'          # 不改动用户实际设置
     check('对话框恢复默认值', s.line_label_mode == 'both', s.line_label_mode)
     dlg.close()
@@ -383,6 +399,7 @@ check('分段模式下闭合无中心汇总标签',
       '%d 个标签' % len(tool.labels))
 tool.settings.line_label_mode = 'both'
 
+# 隐藏分段选项：闭合后只留中心周长/面积（放在 F 段末，避免打断取点流程）
 # 重合点击被忽略（点在第 3 个节点用过的同一像素上）
 before = len(tool.points)
 click(400, 200)
@@ -408,6 +425,53 @@ except Exception as e:
 tool.reset_all()
 check('reset_all 清空折线与标签',
       tool.points == [] and tool.labels == [] and not tool.closed)
+
+# ---------------------------------------------------------------- F3 隐藏分段
+print('=== F3. 闭合后隐藏分段距离（只留中心汇总）')
+tool.settings.line_label_mode = 'both'
+tool.settings.line_hide_segments_when_closed = True
+click(150, 450)
+click(400, 450)
+click(400, 200)
+tool.closed = True
+tool._rebuild_labels()
+hidden_labels = tool.labels
+check('隐藏分段后闭合只有 1 个标签', len(hidden_labels) == 1,
+      '%d 个' % len(hidden_labels))
+check('隐藏分段后只留中心汇总',
+      len(hidden_labels) == 1
+      and any('周长' in t for t in hidden_labels[0].lines)
+      and not hidden_labels[0].plain_text,
+      str(hidden_labels[0].lines) if hidden_labels else 'none')
+hid_center = geodesy.polygon_center(tool.points)
+check('隐藏分段后汇总仍在图形中心',
+      abs(hidden_labels[0].map_point.x() - hid_center.x()) < 1e-6
+      and abs(hidden_labels[0].map_point.y() - hid_center.y()) < 1e-6)
+check('隐藏分段后无任何分段距离文字',
+      not any('米' in t or '公里' in t
+              for label in hidden_labels for t in label.lines
+              if '周长' not in t and '面积' not in t),
+      str([lb.lines for lb in hidden_labels]))
+
+# 模式为「只显示每段距离」+ 隐藏分段 → 强制显示中心汇总（不能一片空白）
+tool.settings.line_label_mode = 'segments'
+tool._rebuild_labels()
+check('分段模式+隐藏分段仍显示中心汇总',
+      len(tool.labels) == 1
+      and any('周长' in t for t in tool.labels[0].lines),
+      '%d 个标签' % len(tool.labels))
+
+# 未闭合时隐藏选项不生效
+tool.settings.line_label_mode = 'both'
+tool.closed = False
+tool._rebuild_labels()
+check('未闭合时隐藏选项不生效',
+      any('总长' in t for label in tool.labels for t in label.lines)
+      and len(tool.labels) >= 2,
+      '%d 个标签' % len(tool.labels))
+
+tool.settings.line_hide_segments_when_closed = False
+tool.reset_all()
 
 # ---------------------------------------------------------------- F2 双击闭合
 print('=== F2. 双击左键自动闭合成环')

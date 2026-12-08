@@ -309,8 +309,11 @@ class SettingsDialog(QDialog):
         self.spin_segment_font.setRange(6, 14)
         self.spin_segment_font.setSuffix(' pt')
         form.addRow('闭合后分段文字字号：', self.spin_segment_font)
+        self.check_hide_segments = QCheckBox('闭合后不显示分段距离，只留中心的周长与面积')
+        form.addRow(self.check_hide_segments)
         hint = QLabel('闭合后，分段距离改为线段中点的小号文字（无边框），'
-                      '周长与面积气泡显示在图形中心，图面更干净。')
+                      '周长与面积气泡显示在图形中心，图面更干净；'
+                      '勾选上面的选项则连分段文字也隐藏，只留中心汇总。')
         hint.setWordWrap(True)
         hint.setStyleSheet('color: #666;')
         form.addRow(hint)
@@ -342,6 +345,7 @@ class SettingsDialog(QDialog):
         index = self.combo_line_label.findData(s.line_label_mode)
         self.combo_line_label.setCurrentIndex(max(0, index))
         self.spin_segment_font.setValue(s.line_segment_font_size)
+        self.check_hide_segments.setChecked(s.line_hide_segments_when_closed)
 
         self._populate_dem_combo()
 
@@ -363,6 +367,7 @@ class SettingsDialog(QDialog):
         s.radius_label_pos = self.combo_radius_label.currentData()
         s.line_label_mode = self.combo_line_label.currentData()
         s.line_segment_font_size = self.spin_segment_font.value()
+        s.line_hide_segments_when_closed = self.check_hide_segments.isChecked()
         s.dem_layer_id = self.combo_dem.currentData() or ''
         self.accept()
 

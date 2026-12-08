@@ -237,6 +237,7 @@ class LineMeasureTool(QgsMapToolEmitPoint):
         未闭合：分段距离 + 总长都挂在节点上（气泡样式，便于跟随取点）。
         闭合成环：分段距离改成线段中点的小号纯文本，周长/面积气泡放在图形中心，
                   避免多个气泡挤出画面、遮挡图斑。
+                  若开启了「闭合后隐藏分段距离」，则只保留中心汇总。
         """
         self._clear_labels()
         if len(self.points) < 2:
@@ -245,11 +246,21 @@ class LineMeasureTool(QgsMapToolEmitPoint):
         measurement = self._measurement()
         mode = self.settings.line_label_mode
         last_index = len(self.points) - 1
-        closed_plain = self.closed and mode in ('segments', 'both')
+
+        # 闭合后是否显示分段距离
+        hide_segments = (self.closed
+                         and self.settings.line_hide_segments_when_closed)
+        show_segments = mode in ('segments', 'both') and not hide_segments
+        closed_plain = self.closed and show_segments
+
+        # 中心汇总：闭合时按模式显示；若分段被隐藏，则强制显示，
+        # 否则「只显示每段距离 + 隐藏分段」会让图面一片空白
+        show_center_total = self.closed and (mode in ('total', 'both')
+                                             or hide_segments)
 
         for i, point in enumerate(self.points):
             lines = []
-            if mode in ('segments', 'both') and i > 0:
+            if show_segments and i > 0:
                 lines.append(measurement.segments[i - 1].distance_text)
             # 未闭合：总长标签放在末点；闭合：总长/周长标签改放图形中心
             if mode in ('total', 'both') and i == last_index and not self.closed:
@@ -271,7 +282,7 @@ class LineMeasureTool(QgsMapToolEmitPoint):
             self.labels.append(label)
 
         # 闭合成环：周长/面积标签锚在图形中心
-        if self.closed and mode in ('total', 'both'):
+        if show_center_total:
             label = MeasureLabelItem(self.canvas)
             label.set_label(self._polygon_center_canvas(),
                             self._total_label_lines(measurement),
