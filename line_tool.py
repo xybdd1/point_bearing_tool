@@ -6,6 +6,7 @@ line_tool.py - 地图上多点线段测量（折线）
     左键点取     依次添加折线节点 P1…Pn，每点一个标记
     移动鼠标     实时预览「末点 → 光标」的线段，标签显示该段距离
     左键（已有点） 继续追加节点（不清空，与两点测距的「重新开始」区分）
+    双击左键     自动把末点连回首点闭合成环，算周长与面积，然后结束
     C 键         切换「闭合成环」（闭合后算周长与面积，至少 3 个点才有意义）
     右键 / Esc    结束取点，保留已画折线
     Delete       撤销最后一个节点
@@ -13,6 +14,8 @@ line_tool.py - 地图上多点线段测量（折线）
 标签只显示距离，不显示方位角；显示模式（分段 / 汇总 / 分段+汇总）
 在「插件设置… → 显示样式」里切换。
 """
+
+import time
 
 from qgis.core import QgsPointXY, QgsWkbTypes
 from qgis.gui import QgsMapToolEmitPoint, QgsRubberBand
@@ -25,6 +28,12 @@ from .settings import Settings
 
 # 重合点判定阈值（米）：小于该距离视为同一个点，忽略本次点击
 _DUPLICATE_EPS_M = 1e-6
+
+# 双击判定：两次左键释放间隔（秒）与位置容差
+# 双击会先触发一次「左键释放」加点，再触发双击事件；这里用它把误加的节点撤掉。
+_DOUBLE_CLICK_S = 0.5
+_DOUBLE_CLICK_TOL_M = 5.0
+_DOUBLE_CLICK_PX = 12
 
 
 class LineMeasureTool(QgsMapToolEmitPoint):
@@ -41,6 +50,13 @@ class LineMeasureTool(QgsMapToolEmitPoint):
 
         self.points = []               # 折线节点（画布坐标）
         self.closed = False            # 是否闭合成环
+
+        # 双击判定状态：最近一次左键释放的时间戳与画布位置、是否真的加了点，
+        # 以及是否正在收尾
+        self._last_left_release_ts = 0.0
+        self._last_left_release_pos = None
+        self._last_release_added = False
+        self._finishing = False
 
         # 折线
         self.line_rb = QgsRubberBand(self.canvas, QgsWkbTypes.GeometryType.LineGeometry)
@@ -89,7 +105,7 @@ class LineMeasureTool(QgsMapToolEmitPoint):
         super().activate()
         self._apply_styles()
         self.canvas.setCursor(Qt.CursorShape.CrossCursor)
-        self._toast.hint('左键依次点取节点，C 切换闭合，右键结束')
+        self._toast.hint('左键依次点取节点；双击左键闭合成环并算面积，右键结束')
 
     def deactivate(self):
         self._toast.clear()
@@ -99,6 +115,10 @@ class LineMeasureTool(QgsMapToolEmitPoint):
         """清除整条折线与全部标签，回到干净状态"""
         self.points = []
         self.closed = False
+        self._last_left_release_ts = 0.0
+        self._last_left_release_pos = None
+        self._last_release_added = False
+        self._finishing = False
         for rb in (self.line_rb, self.preview_rb, self.marker_rb):
             rb.reset(QgsWkbTypes.GeometryType.UnknownGeometry)
         self._clear_labels()
@@ -227,6 +247,28 @@ class LineMeasureTool(QgsMapToolEmitPoint):
         if event.button() != Qt.MouseButton.LeftButton:
             return
 
+        # 双击收尾过程中，忽略随后的左键释放（避免再插一个赘余节点）
+        if self._finishing:
+            return
+
+        now = time.time()
+        pos = event.pos()
+        self._last_release_added = False
+
+        # 双击的第二击：与上一次左键释放间隔很近、位置几乎相同 → 不加点，
+        # 交给 canvasDoubleClickEvent 去闭合成环
+        if (self._last_left_release_ts
+                and self._last_left_release_pos is not None
+                and (now - self._last_left_release_ts) < _DOUBLE_CLICK_S
+                and abs(pos.x() - self._last_left_release_pos.x()) <= _DOUBLE_CLICK_PX
+                and abs(pos.y() - self._last_left_release_pos.y()) <= _DOUBLE_CLICK_PX):
+            self._last_left_release_ts = now
+            self._last_left_release_pos = pos
+            return
+
+        self._last_left_release_ts = now
+        self._last_left_release_pos = pos
+
         point = self.toMapCoordinates(event.pos())
 
         # 与上一点重合：忽略，避免产生零长度线段
@@ -240,6 +282,7 @@ class LineMeasureTool(QgsMapToolEmitPoint):
                 pass
 
         self.points.append(point)
+        self._last_release_added = True
         self._draw_line()
         self._draw_markers()
         self._rebuild_labels()
@@ -255,6 +298,43 @@ class LineMeasureTool(QgsMapToolEmitPoint):
         except Exception as e:
             print(f'[多点线段测量] 计算失败: {e}')
             self._toast.hint('计算失败，请重试')
+
+    def canvasDoubleClickEvent(self, event):
+        """双击左键：自动把末点连回首点闭合成环，算周长与面积后结束
+
+        双击会先触发一次「左键释放」加点，再触发本事件；这里先把那次
+        误加的节点撤掉（仅当它就在双击位置且是刚加的），再闭合收尾。
+        """
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+
+        now = time.time()
+        if (self._last_left_release_ts and self._last_release_added and self.points
+                and (now - self._last_left_release_ts) < _DOUBLE_CLICK_S):
+            try:
+                dbl_map = self.toMapCoordinates(event.pos())
+                if geodesy.distance_meters(self._to_wgs84(self.points[-1]),
+                                           self._to_wgs84(dbl_map)) < _DOUBLE_CLICK_TOL_M:
+                    self.points.pop()
+                    self._draw_line()
+                    self._draw_markers()
+                    self._rebuild_labels()
+                    self.canvas.refresh()
+            except (AttributeError, TypeError, ValueError, RuntimeError):
+                pass
+
+        self._finishing = True
+        if len(self.points) < 3:
+            self._finishing = False
+            self._toast.hint('闭合成环至少需要 3 个点')
+            return
+
+        self.closed = True
+        self._draw_line()
+        self._draw_markers()
+        self._rebuild_labels()
+        self.canvas.refresh()
+        self._finish()
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:

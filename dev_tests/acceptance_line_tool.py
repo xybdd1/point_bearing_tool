@@ -16,6 +16,8 @@
    E. 设置对话框：标签模式下拉可读写
    F. 工具端到端（无头画布）：模拟点击加点 / 标签数量 / C 键闭合 / 重合忽略 /
       Delete 撤销 / reset_all / 结束信号
+   F2. 双击左键自动闭合：闭合成环算面积 / 不残留误加节点 / 落在末点不误删 /
+      少于 3 点不闭合
    G. 注册：plugin.py 已接入 LineMeasureTool
 """
 import importlib
@@ -301,6 +303,64 @@ except Exception as e:
 tool.reset_all()
 check('reset_all 清空折线与标签',
       tool.points == [] and tool.labels == [] and not tool.closed)
+
+# ---------------------------------------------------------------- F2 双击闭合
+print('=== F2. 双击左键自动闭合成环')
+
+
+def mouse(kind, x, y):
+    return QMouseEvent(kind, QPointF(x, y), QPointF(x, y),
+                       Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+                       Qt.KeyboardModifier.NoModifier)
+
+
+def double_click(x, y):
+    """模拟完整双击序列：释放(第一击) → 双击 → 释放(第二击)"""
+    tool.canvasReleaseEvent(mouse(QEvent.Type.MouseButtonRelease, x, y))
+    tool.canvasDoubleClickEvent(mouse(QEvent.Type.MouseButtonDblClick, x, y))
+    tool.canvasReleaseEvent(mouse(QEvent.Type.MouseButtonRelease, x, y))
+
+
+# 双击在空白处：应闭合，且不残留双击第一击误加的节点
+tool.reset_all()
+click(150, 450)
+click(400, 450)
+click(400, 200)
+got_dbl = []
+try:
+    tool.lineDone.disconnect()
+except (TypeError, RuntimeError):
+    pass
+tool.lineDone.connect(lambda m: got_dbl.append(m))
+double_click(500, 300)
+check('双击闭合不残留误加节点', len(tool.points) == 3,
+      '%d 点' % len(tool.points))
+check('双击后自动闭合', tool.closed, 'closed=%s' % tool.closed)
+m_dbl = tool._measurement()
+check('双击闭合算出周长与面积',
+      m_dbl.perimeter_m > 0 and m_dbl.area_m2 > 0,
+      '周长 %.1f m 面积 %.1f m²' % (m_dbl.perimeter_m, m_dbl.area_m2))
+check('双击闭合末点标签含周长',
+      any('周长' in t for t in tool.labels[-1].lines),
+      str(tool.labels[-1].lines))
+check('双击闭合发出 lineDone', len(got_dbl) == 1 and got_dbl[0].closed,
+      '%d 次' % len(got_dbl))
+
+# 双击正好落在末点上：不应误删该合法末点
+tool.reset_all()
+click(150, 450)
+click(400, 450)
+click(400, 200)
+double_click(400, 200)
+check('双击落在末点不误删节点', len(tool.points) == 3,
+      '%d 点' % len(tool.points))
+check('双击落在末点仍能闭合', tool.closed, 'closed=%s' % tool.closed)
+
+# 少于 3 点双击：提示且不闭合
+tool.reset_all()
+click(150, 450)
+double_click(300, 300)
+check('少于 3 点双击不闭合', not tool.closed, 'closed=%s' % tool.closed)
 
 # ---------------------------------------------------------------- G 注册
 print('=== G. 插件注册')
